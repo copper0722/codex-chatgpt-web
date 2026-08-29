@@ -65,6 +65,8 @@ test("release installers resolve checksummed native launcher assets", () => {
   assert.match(shellInstaller, /shell_quote\(\)/);
   assert.match(shellInstaller, /RUNNER_SOURCE/);
   assert.match(shellInstaller, /exec %s %s "\$@"/);
+  assert.match(shellInstaller, /CODEX_WEB_GPT_NO_START/);
+  assert.match(shellInstaller, /nohup "\$WRAPPER"/);
   assert.doesNotMatch(shellInstaller, /APPIMAGE_EXTRACT_AND_RUN=.*1/);
   assert.ok(
     shellInstaller.indexOf('chmod 0755 "$TEMP_DIR/$ASSET"')

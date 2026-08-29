@@ -9,6 +9,7 @@ const {
 } = require("./browser-helper-verifier.cjs");
 const { validateConnectorName } = require("./connector-identity.cjs");
 const { processRunning } = require("./process-tree.cjs");
+const { showBrowserWindow } = require("./window-activation.cjs");
 const {
   browserViewVisible,
   constrainBrowserBounds,
@@ -23,6 +24,8 @@ const CHATGPT_ORIGIN = "https://chatgpt.com";
 const IDLE_BROWSER_URL = "about:blank#codex-web-gpt-browser-host";
 const MAX_BROWSER_VIEW_DIMENSION = 16_384;
 const MAX_BROWSER_TABS = 5;
+const MIN_OPERATIONAL_TURN_WIDTH = 320;
+const MIN_OPERATIONAL_TURN_HEIGHT = 240;
 const MAX_CANCELLED_TURN_TRACES = 256;
 const HIDDEN_TURN_VIEWPORT = Object.freeze({ width: 800, height: 600 });
 // These are lease/initialization guards only. They do not limit a live ChatGPT turn: active turns
@@ -890,6 +893,16 @@ class BrowserHost {
     };
   }
 
+  operationalTurnBounds() {
+    const [contentWidth, contentHeight] = this.window.getContentSize();
+    return {
+      x: 0,
+      y: 0,
+      width: Math.max(MIN_OPERATIONAL_TURN_WIDTH, Math.round(contentWidth || 0)),
+      height: Math.max(MIN_OPERATIONAL_TURN_HEIGHT, Math.round(contentHeight || 0)),
+    };
+  }
+
   activateHomeSurface() {
     this.selectedTabId = "home";
     this.syncViewVisibility();
@@ -904,7 +917,11 @@ class BrowserHost {
     this.view.setVisible(visible && !this.authView && !selected);
     for (const tab of this.turnTabs.values()) {
       const tabVisible = visible && !this.authView && selected?.id === tab.id;
-      tab.view.setBounds(tabVisible ? this.bounds : this.hiddenTurnBounds());
+      const selectedBounds = this.bounds.width >= MIN_OPERATIONAL_TURN_WIDTH
+        && this.bounds.height >= MIN_OPERATIONAL_TURN_HEIGHT
+        ? this.bounds
+        : this.operationalTurnBounds();
+      tab.view.setBounds(tabVisible ? selectedBounds : this.hiddenTurnBounds());
       // A running hidden turn must remain composited; setVisible(false) gives Electron a zero
       // width renderer viewport and makes otherwise valid Playwright actions fail as out of view.
       tab.view.setVisible(tabVisible || tab.status === "running");
@@ -1146,11 +1163,12 @@ class BrowserHost {
     })()`, true);
   }
 
-  show() {
+  show({ activate = true } = {}) {
+    showBrowserWindow(this.window, activate);
     this.visible = true;
     this.syncViewVisibility();
     this.setState({ visible: true });
-    if (this.surfaceActive && this.boundsReady) this.activeView().webContents.focus();
+    if (activate && this.surfaceActive && this.boundsReady) this.activeView().webContents.focus();
   }
 
   async reveal() {
@@ -1280,7 +1298,7 @@ class BrowserHost {
         existing.view.webContents.setBackgroundThrottling(false);
       }
       this.selectedTabId = existing.id;
-      if (reveal) this.show();
+      if (reveal) this.show({ activate: false });
       else this.syncViewVisibility();
       this.publishState?.(this.snapshot());
       this.writeDescriptor();
@@ -1299,7 +1317,7 @@ class BrowserHost {
     }
     const tab = this.createTurnTab(traceId, helperPid, conversationKey, connectorIdentity);
     this.selectedTabId = tab.id;
-    if (reveal) this.show();
+    if (reveal) this.show({ activate: false });
     else this.syncViewVisibility();
     this.publishState?.(this.snapshot());
     this.logger.info("browser.tab_created", { tabId: tab.id, traceId, tabCount: this.turnTabs.size });

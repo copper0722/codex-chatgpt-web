@@ -130,6 +130,9 @@ export function buildChatGptWebModel(
     // Code mode collapses the outer registry into an exec gateway; routed models need the regular
     // Responses tool surface so MCP namespaces, deferred tool_search, and custom tools reach us.
     tool_mode: null,
+    // The local bridge currently exposes Responses over HTTP/SSE only. Never inherit a native
+    // template's WebSocket preference, which causes a guaranteed 426 before every Web turn.
+    prefer_websockets: false,
     upgrade: null,
     default_reasoning_level: route.codexEffort,
     supported_reasoning_levels: [reasoningLevel(template, route.codexEffort, route.displayName)],

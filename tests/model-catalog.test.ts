@@ -60,6 +60,7 @@ describe("native /models augmentation", () => {
         slug: route.slug,
         display_name: route.displayName,
         tool_mode: null,
+        prefer_websockets: false,
         default_reasoning_level: route.codexEffort,
         supported_reasoning_levels: [{ effort: route.codexEffort, description: route.displayName }],
         multi_agent_version: "v2",

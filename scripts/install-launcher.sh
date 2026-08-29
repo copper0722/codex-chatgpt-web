@@ -194,4 +194,6 @@ if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database "$APPLICATIONS_DIR" >/dev/null 2>&1 || true
 fi
 echo "Installed $TARGET"
-nohup "$WRAPPER" >/dev/null 2>&1 &
+if [ "${CODEX_WEB_GPT_NO_START:-0}" != "1" ]; then
+  nohup "$WRAPPER" >/dev/null 2>&1 &
+fi

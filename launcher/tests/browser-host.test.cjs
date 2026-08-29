@@ -257,6 +257,37 @@ test("hidden turn tabs keep an operational offscreen viewport", () => {
   ]);
 });
 
+test("a selected turn rejects a transient 1x1 launcher measurement", () => {
+  const events = [];
+  const tab = {
+    id: "tab-degenerate-bounds",
+    status: "running",
+    view: {
+      setBounds: bounds => events.push(["bounds", bounds]),
+      setVisible: visible => events.push(["visible", visible]),
+    },
+  };
+  const fixture = Object.assign(Object.create(BrowserHost.prototype), {
+    visible: true,
+    surfaceActive: true,
+    boundsReady: true,
+    bounds: { x: 0, y: 0, width: 1, height: 1 },
+    selectedTabId: tab.id,
+    turnTabs: new Map([[tab.id, tab]]),
+    authView: null,
+    window: { getContentSize: () => [1120, 720] },
+    view: { setVisible: visible => events.push(["home", visible]) },
+  });
+
+  BrowserHost.prototype.syncViewVisibility.call(fixture);
+
+  assert.deepEqual(events, [
+    ["home", false],
+    ["bounds", { x: 0, y: 0, width: 1120, height: 720 }],
+    ["visible", true],
+  ]);
+});
+
 test("manual browser operations wait for the first measured surface", async () => {
   let readinessReads = 0;
   const fixture = {

@@ -17,6 +17,13 @@ test("embedded ChatGPT is measured only after its animated surface mounts", () =
   assert.match(appSource, /ref=\{browserSlotRef\}/);
 });
 
+test("a configured visible turn activates and measures the browser surface", () => {
+  assert.match(
+    appSource,
+    /snapshot\.state\.showBrowserDuringTurns && browser\?\.status === "running"[\s\S]*?setBiggerContextRecommendationOpen\(false\)[\s\S]*?setSurface\("browser"\)/,
+  );
+});
+
 test("native clicks reach browser tabs instead of the window drag region", () => {
   assert.match(appSource, /draggable=\{surface !== "browser"\}/);
   assert.match(appSource, /className=\{`app-titlebar\$\{draggable \? " draggable" : ""\}`\}/);
