@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import type { Page } from "playwright-core";
-import { CHATGPT_BROWSER_OBSERVATION_PROBE_TIMEOUT_MS, CHATGPT_COMPOSER_DOCUMENT_END_KEY, CHATGPT_STOPPED_THINKING_GRACE_MS, ChatGptBrowserObservationTimeoutError, ChatGptBrowserWorker, ChatGptPromptAttachmentIntegrityError, ChatGptStoppedThinkingTracker, ChatGptTurnDomHealthTracker, ChatGptVisibleTraceTracker, MAX_CHATGPT_BROWSER_PAGE_REBINDS, MAX_CHATGPT_BROWSER_TABS, MAX_CHATGPT_CONNECTOR_TRIGGER_ATTEMPTS, assertChatGptWebInputWithinLimits, assertChatGptWebMultipartInputWithinLimits, browserDiagnosticCheckpoint, browserDiagnosticIncludesScreenshot, chatGptConnectorAttachmentMode, chatGptEffortSelectionRequired, chatGptNewTurnIdentity, chatGptReboundTurnIdentity, chatGptSubmissionEvidence, dismissChatGptTemporaryChatOnboarding, isChatGptTraceControl, redactChatGptUiDiagnostic, resolveBrowserConfig, resolveChatGptToolConfirmation, resolveChatGptWebMultipartStagingMode, stripChatGptTraceControlSuffix, throwIfChatGptRateLimitDialog, throwIfChatGptSessionFailureAlert, throwIfChatGptTerminalErrorAlert, withChatGptBrowserObservationTimeout } from "../src/adapters/chatgpt-web/browser-worker";
-import { chatGptStoppedThinkingError } from "../src/adapters/chatgpt-web/adapter-error";
+import { CHATGPT_BROWSER_OBSERVATION_PROBE_TIMEOUT_MS, CHATGPT_COMPOSER_DOCUMENT_END_KEY, CHATGPT_STOPPED_THINKING_GRACE_MS, ChatGptBrowserObservationTimeoutError, ChatGptBrowserWorker, ChatGptPromptAttachmentIntegrityError, ChatGptStoppedThinkingTracker, ChatGptTurnDomHealthTracker, ChatGptVisibleTraceTracker, MAX_CHATGPT_BROWSER_PAGE_REBINDS, MAX_CHATGPT_BROWSER_TABS, MAX_CHATGPT_CONNECTOR_TRIGGER_ATTEMPTS, assertChatGptWebInputWithinLimits, assertChatGptWebMultipartInputWithinLimits, browserDiagnosticCheckpoint, browserDiagnosticIncludesScreenshot, chatGptConnectorAttachmentMode, chatGptEffortSelectionRequired, chatGptNewTurnIdentity, chatGptReboundTurnIdentity, chatGptStoppedThinkingContinuationPrompt, chatGptSubmissionEvidence, dismissChatGptTemporaryChatOnboarding, isChatGptTraceControl, redactChatGptUiDiagnostic, resolveBrowserConfig, resolveChatGptToolConfirmation, resolveChatGptWebMultipartStagingMode, stripChatGptTraceControlSuffix, throwIfChatGptRateLimitDialog, throwIfChatGptSessionFailureAlert, throwIfChatGptTerminalErrorAlert, withChatGptBrowserObservationTimeout } from "../src/adapters/chatgpt-web/browser-worker";
 import { CHATGPT_WEB_MODEL_ID } from "../src/adapters/chatgpt-web/model";
 import { CHATGPT_CONNECTOR_NAME, DEV_CHATGPT_CONNECTOR_NAME, defaultChromeExecutable, legacyChatGptConnectorMigrationMessage } from "../src/config";
 import { parseChatGptEffortSliderState } from "../src/chatgpt-session";
@@ -248,9 +247,14 @@ test("a stalled post-submit DOM probe is bounded before same-page launcher recov
   const runBrowserTurn = workerSource.slice(workerSource.indexOf("  private async runBrowserTurn("));
   const submissionAccepted = runBrowserTurn.indexOf("submission accepted evidence=");
   const recovery = runBrowserTurn.indexOf("await rebindLauncherPage(", submissionAccepted);
-  const duplicateSend = runBrowserTurn.indexOf("sendAttachedPrompt(", recovery);
+  const stoppedThinkingContinuation = runBrowserTurn.indexOf(
+    "chatGptStoppedThinkingContinuationPrompt(",
+    recovery,
+  );
   expect(recovery).toBeGreaterThan(submissionAccepted);
-  expect(duplicateSend).toBe(-1);
+  expect(stoppedThinkingContinuation).toBeGreaterThan(recovery);
+  expect(runBrowserTurn.slice(recovery, stoppedThinkingContinuation)).not.toContain("sendAttachedPrompt(");
+  expect(runBrowserTurn.slice(stoppedThinkingContinuation)).toContain("sendAttachedPrompt(");
   expect(runBrowserTurn).toContain("if (!launcherSurfaceId || !this.config.browserHostDescriptorPath) throw cause");
   expect(runBrowserTurn.slice(recovery)).toContain("responseTurn.identity");
 });
@@ -1954,7 +1958,11 @@ test("submission observation is mutation-driven and diagnostics avoid full-page 
   expect(workerSource).not.toContain("document.body?.innerText.length");
 });
 
-test("persistent Stopped thinking is a terminal cancelled turn", () => {
+test("persistent Stopped thinking triggers a non-repeating continuation", () => {
+  const workerSource = readFileSync(
+    new URL("../src/adapters/chatgpt-web/browser-worker.ts", import.meta.url),
+    "utf8",
+  );
   expect(CHATGPT_STOPPED_THINKING_GRACE_MS).toBe(5_000);
   const tracker = new ChatGptStoppedThinkingTracker();
   expect(tracker.update(true, 1_000)).toBeFalse();
@@ -1962,12 +1970,12 @@ test("persistent Stopped thinking is a terminal cancelled turn", () => {
   expect(tracker.update(false, 6_000)).toBeFalse();
   expect(tracker.update(true, 10_000)).toBeFalse();
   expect(tracker.update(true, 15_000)).toBeTrue();
-  expect(chatGptStoppedThinkingError()).toMatchObject({
-    status: 499,
-    errorType: "client_closed_request",
-    code: "client_cancelled",
-    retryable: false,
-  });
+  const recovery = chatGptStoppedThinkingContinuationPrompt(2);
+  expect(recovery).toContain("recovery 2");
+  expect(recovery).toContain("Do not restart the task");
+  expect(recovery).toContain("repeat any completed tool call");
+  expect(() => chatGptStoppedThinkingContinuationPrompt(0)).toThrow("positive integer");
+  expect(workerSource).not.toContain("throw chatGptStoppedThinkingError");
 });
 
 test("visible DOM trace keeps a complete action phrase instead of a nested count", () => {

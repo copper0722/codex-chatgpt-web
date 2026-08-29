@@ -77,7 +77,6 @@ import {
   ChatGptWebAdapterError,
   chatGptBrowserTabClosedError,
   chatGptRetainedConversationUnavailableError,
-  chatGptStoppedThinkingError,
 } from "./adapter-error";
 import {
   ChatGptLunaCheckpointStream,
@@ -923,6 +922,17 @@ export class ChatGptStoppedThinkingTracker {
     this.visibleSince ??= now;
     return now - this.visibleSince >= this.graceMs;
   }
+}
+
+export function chatGptStoppedThinkingContinuationPrompt(attempt: number): string {
+  if (!Number.isSafeInteger(attempt) || attempt <= 0) {
+    throw new Error("ChatGPT Stopped thinking recovery attempt must be a positive integer");
+  }
+  return [
+    `Continue the current response from the point where thinking stopped (recovery ${attempt}).`,
+    "Do not restart the task or repeat any completed tool call, write, external action, or side effect.",
+    "Use the existing conversation, tool results, and partial work, then finish the original request.",
+  ].join(" ");
 }
 
 export interface ChatGptVisibleTraceBlock {
@@ -2326,9 +2336,10 @@ export class ChatGptBrowserWorker {
     deadline: number | undefined,
     abortSignal?: AbortSignal,
   ): Promise<void> {
-    const completionTracker = new ChatGptCompletionTracker();
-    const domHealthTracker = new ChatGptTurnDomHealthTracker();
-    const stoppedThinkingTracker = new ChatGptStoppedThinkingTracker();
+    let completionTracker = new ChatGptCompletionTracker();
+    let domHealthTracker = new ChatGptTurnDomHealthTracker();
+    let stoppedThinkingTracker = new ChatGptStoppedThinkingTracker();
+    let stoppedThinkingRecoveries = 0;
     const responseDomCache: ChatGptResponseDomCache = {};
     let responseTurn = initialResponseTurn;
     for (;;) {
@@ -2354,7 +2365,34 @@ export class ChatGptBrowserWorker {
         }
       }
       if (stoppedThinkingTracker.update(snapshot.stoppedThinkingVisible)) {
-        throw chatGptStoppedThinkingError();
+        stoppedThinkingRecoveries += 1;
+        const recoveryBaseline = await this.captureSubmissionBaseline(page);
+        const recoveryPrompt = `${chatGptStoppedThinkingContinuationPrompt(stoppedThinkingRecoveries)}`
+          + ` Reply with exactly ${JSON.stringify(stage.acknowledgement)} when this staged context is committed.`;
+        await this.attachPrompt(
+          page,
+          recoveryPrompt,
+          false,
+          undefined,
+          abortSignal,
+          false,
+          undefined,
+          true,
+        );
+        await this.sendAttachedPrompt(page, recoveryBaseline, undefined, abortSignal);
+        responseTurn = await this.waitForNewAssistantTurn(
+          page,
+          recoveryBaseline,
+          deadline,
+          abortSignal,
+        );
+        submissionBaseline = recoveryBaseline;
+        completionTracker = new ChatGptCompletionTracker();
+        domHealthTracker = new ChatGptTurnDomHealthTracker();
+        stoppedThinkingTracker = new ChatGptStoppedThinkingTracker();
+        responseDomCache.key = undefined;
+        responseDomCache.snapshot = undefined;
+        continue;
       }
       const running = await page.locator(CHATGPT_STOP_BUTTON_SELECTOR).last().isVisible().catch(() => false);
       const domError = domHealthTracker.update({
@@ -3376,8 +3414,8 @@ export class ChatGptBrowserWorker {
       let loggedCompletionWait = false;
       let capturedResponse = false;
       const sentAt = Date.now();
-      const visibleTrace = new ChatGptVisibleTraceTracker();
-      const markdownBuffer = new ChatGptMarkdownBuffer();
+      let visibleTrace = new ChatGptVisibleTraceTracker();
+      let markdownBuffer = new ChatGptMarkdownBuffer();
       const checkpointStream = turn.captureLunaCheckpoint
         ? new ChatGptLunaCheckpointStream()
         : undefined;
@@ -3385,9 +3423,10 @@ export class ChatGptBrowserWorker {
         const visible = checkpointStream ? checkpointStream.push(delta) : delta;
         if (visible) turn.onTextDelta(visible);
       };
-      const completionTracker = new ChatGptCompletionTracker();
-      const domHealthTracker = new ChatGptTurnDomHealthTracker();
-      const stoppedThinkingTracker = new ChatGptStoppedThinkingTracker();
+      let completionTracker = new ChatGptCompletionTracker();
+      let domHealthTracker = new ChatGptTurnDomHealthTracker();
+      let stoppedThinkingTracker = new ChatGptStoppedThinkingTracker();
+      let stoppedThinkingRecoveries = 0;
       const responseDomCache: ChatGptResponseDomCache = {};
       let consecutiveObservationRebinds = 0;
       for (;;) {
@@ -3462,7 +3501,82 @@ export class ChatGptBrowserWorker {
         }
         if (snapshot.responsePresent) consecutiveObservationRebinds = 0;
         if (stoppedThinkingTracker.update(snapshot.stoppedThinkingVisible)) {
-          throw chatGptStoppedThinkingError();
+          const external = turn.externalProgress?.snapshot();
+          if (external?.activeToolCalls) {
+            await this.waitForTurnDomOrExternalProgress(
+              page,
+              external.revision,
+              turn.externalProgress,
+              turn.abortSignal,
+            );
+            continue;
+          }
+          stoppedThinkingRecoveries += 1;
+          console.warn(
+            `[chatgpt-web] browser turn ${turn.traceId} is continuing after persistent Stopped thinking`
+            + ` recovery=${stoppedThinkingRecoveries}`,
+          );
+          await diagnostics.capture(page, `stopped-thinking-${stoppedThinkingRecoveries}-detected`);
+          const recoveryBaseline = await this.captureSubmissionBaseline(page);
+          const recoveryPrompt = chatGptStoppedThinkingContinuationPrompt(stoppedThinkingRecoveries);
+          await this.runStage(
+            turn.traceId,
+            `stopped_thinking_${stoppedThinkingRecoveries}_attachment`,
+            browserStageTimeouts.promptAttachment,
+            (stageSignal) => this.attachPrompt(
+              page,
+              recoveryPrompt,
+              false,
+              checkpoint => diagnostics.capture(
+                page,
+                `stopped-thinking-${stoppedThinkingRecoveries}-${checkpoint}`,
+              ),
+              turn.abortSignal ? AbortSignal.any([stageSignal, turn.abortSignal]) : stageSignal,
+              false,
+              undefined,
+              true,
+            ),
+          );
+          const recoveryEvidence = await this.runStage(
+            turn.traceId,
+            `stopped_thinking_${stoppedThinkingRecoveries}_send`,
+            browserStageTimeouts.send,
+            (stageSignal) => this.sendAttachedPrompt(
+              page,
+              recoveryBaseline,
+              checkpoint => diagnostics.capture(
+                page,
+                `stopped-thinking-${stoppedThinkingRecoveries}-${checkpoint}`,
+              ),
+              turn.abortSignal ? AbortSignal.any([stageSignal, turn.abortSignal]) : stageSignal,
+              turn.externalProgress,
+            ),
+          );
+          responseTurn = await this.waitForNewAssistantTurn(
+            page,
+            recoveryBaseline,
+            deadline,
+            turn.abortSignal,
+            turn.externalProgress,
+          );
+          submissionBaseline = recoveryBaseline;
+          console.info(
+            `[chatgpt-web] browser turn ${turn.traceId} Stopped thinking continuation accepted`
+            + ` recovery=${stoppedThinkingRecoveries} evidence=${recoveryEvidence}`,
+          );
+          await diagnostics.capture(page, `stopped-thinking-${stoppedThinkingRecoveries}-continued`);
+          visibleTrace = new ChatGptVisibleTraceTracker();
+          markdownBuffer = new ChatGptMarkdownBuffer();
+          completionTracker = new ChatGptCompletionTracker();
+          domHealthTracker = new ChatGptTurnDomHealthTracker();
+          stoppedThinkingTracker = new ChatGptStoppedThinkingTracker();
+          responseDomCache.key = undefined;
+          responseDomCache.snapshot = undefined;
+          consecutiveObservationRebinds = 0;
+          sawRunning = false;
+          loggedCompletionWait = false;
+          capturedResponse = false;
+          continue;
         }
         if (!snapshot.responsePresent && chatGptExternalProgressIsLive(
           turn.externalProgress?.snapshot(),
