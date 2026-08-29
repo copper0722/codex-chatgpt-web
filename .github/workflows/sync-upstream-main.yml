@@ -1,0 +1,59 @@
+name: Sync upstream main
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fast-forward mirror and open stable integration PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          UPSTREAM_REPOSITORY: miuuyy/codex-chatgpt-web
+          STABLE_BRANCH: copper/stable
+          MIRROR_BRANCH: main
+        run: |
+          set -euo pipefail
+
+          upstream_sha="$(gh api "repos/${UPSTREAM_REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
+          mirror_sha="$(gh api "repos/${REPOSITORY}/git/ref/heads/${MIRROR_BRANCH}" --jq .object.sha)"
+
+          if [[ "${upstream_sha}" != "${mirror_sha}" ]]; then
+            gh api --method PATCH "repos/${REPOSITORY}/git/refs/heads/${MIRROR_BRANCH}" \
+              -f sha="${upstream_sha}" \
+              -F force=false >/dev/null
+          fi
+
+          ahead_by="$(gh api "repos/${REPOSITORY}/compare/${STABLE_BRANCH//\//%2F}...${MIRROR_BRANCH}" --jq .ahead_by)"
+          if [[ "${ahead_by}" -eq 0 ]]; then
+            exit 0
+          fi
+
+          owner="${REPOSITORY%%/*}"
+          existing="$(gh pr list --repo "${REPOSITORY}" \
+            --base "${STABLE_BRANCH}" \
+            --head "${owner}:${MIRROR_BRANCH}" \
+            --state open \
+            --json number \
+            --jq '.[0].number // empty')"
+          if [[ -n "${existing}" ]]; then
+            exit 0
+          fi
+
+          gh pr create --repo "${REPOSITORY}" \
+            --base "${STABLE_BRANCH}" \
+            --head "${MIRROR_BRANCH}" \
+            --title "chore: integrate upstream main" \
+            --body "Automated upstream mirror update. Run the full source, package, launcher, model-catalog, connector, and real local-tool canary gates before merging into copper/stable."
